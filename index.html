@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Deep Sea Defender</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: linear-gradient(180deg, #003366 0%, #001133 100%); font-family: 'Courier New', Courier, monospace; touch-action: none; color: white; }
+        canvas { display: block; }
+        #ui { position: absolute; top: 10px; left: 10px; pointer-events: none; text-shadow: 0 0 5px #00ffcc; font-size: 14px; }
+        #shop-ui { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(0, 20, 40, 0.95); border: 3px solid #00ffcc; padding: 20px;
+            border-radius: 15px; display: none; text-align: center; width: 80%; z-index: 100;
+        }
+        .shop-item { background: #004466; margin: 10px 0; padding: 10px; border-radius: 5px; border: 1px solid #00ffcc; }
+        #weapon-btn { 
+            position: absolute; bottom: 20px; right: 20px; width: 80px; height: 80px; 
+            background: rgba(0, 255, 200, 0.3); border: 2px solid #00ffcc; border-radius: 50%;
+            color: white; font-weight: bold; font-size: 12px;
+        }
+        #menu {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            text-align: center; background: rgba(0,0,0,0.8); padding: 30px; border-radius: 15px;
+        }
+        button { background: #00ffcc; border: none; padding: 10px 20px; font-weight: bold; border-radius: 5px; margin: 5px; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        HP: <span id="hpVal">3</span> | SCRAPS: $<span id="scrapVal">0</span><br>
+        SCORE: <span id="scoreVal">0</span> | BEST: <span id="hiScoreVal">0</span><br>
+        WEAPON: <span id="weapName">PISTOL</span><br>
+        AMMO: <span id="ammoVal">∞</span>
+    </div>
+
+    <div id="shop-ui">
+        <h2 style="color:#00ffcc">SEA OUTPOST SHOP</h2>
+        <p>Spend your Sea Scraps!</p>
+        <div class="shop-item" onclick="buyItem('hp')">REPAIR HULL ($50)</div>
+        <div class="shop-item" onclick="buyItem('shield')">ENERGY SHIELD ($100)</div>
+        <div class="shop-item" onclick="buyItem('ammo')">+100 RIFLE AMMO ($30)</div>
+        <div class="shop-item" onclick="buyItem('melee')">SHARPEN BLADE ($75)</div>
+        <button onclick="closeShop()">CONTINUE MISSION</button>
+    </div>
+
+    <div id="menu">
+        <h1 style="color:#00ffcc">DEEP SEA DEFENDER</h1>
+        <button onclick="startGame()">START DIVING</button>
+    </div>
+
+    <button id="weapon-btn" onclick="switchWeapon()">SWITCH<br>WEAPON</button>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const shopUI = document.getElementById('shop-ui');
+        
+        let score = 0, scraps = 0, hiScore = localStorage.getItem('seaHiScore') || 0;
+        let hp = 3, maxHp = 3, hasShield = false;
+        let ammo = 0, reserve = 0;
+        let weaponIndex = 0; // 0: Pistol, 1: Rifle, 2: Melee
+        let gameActive = false, inShop = false;
+        let player, enemies = [], projectiles = [], bubbles = [], boss = null;
+
+        function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+        window.addEventListener('resize', resize);
+        resize();
+
+        class Player {
+            constructor() {
+                this.x = canvas.width / 2; this.y = canvas.height - 100;
+                this.radius = 20; this.meleeSize = 60; this.angle = 0;
+            }
+            draw() {
+                ctx.save(); ctx.translate(this.x, this.y);
+                // Shield Visual
+                if (hasShield) {
+                    ctx.beginPath(); ctx.arc(0, 0, 35, 0, Math.PI*2);
+                    ctx.strokeStyle = '#00ffff'; ctx.lineWidth = 2; ctx.stroke();
+                }
+                // Melee Visual
+                if (weaponIndex === 2) {
+                    this.angle += 0.2;
+                    ctx.beginPath(); ctx.arc(0, 0, this.meleeSize, this.angle, this.angle+1.5);
+                    ctx.strokeStyle = '#ff0055'; ctx.lineWidth = 5; ctx.stroke();
+                }
+                // Submarine Model
+                ctx.fillStyle = '#00ccff';
+                ctx.beginPath(); ctx.ellipse(0, 0, 25, 15, 0, 0, Math.PI*2); ctx.fill();
+                ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(10, -5, 5, 0, Math.PI*2); ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        class Jellyfish {
+            constructor() {
+                this.x = Math.random()*canvas.width; this.y = -50;
+                this.radius = 15; this.speed = 2 + (score/1000);
+            }
+            update() { this.y += this.speed; }
+            draw() {
+                let pulse = Math.sin(Date.now()/200)*5;
+                ctx.fillStyle = 'rgba(0, 255, 200, 0.6)';
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.radius+pulse, Math.PI, 0); ctx.fill();
+            }
+        }
+
+        class Shark {
+            constructor() {
+                this.x = canvas.width/2; this.y = -100; this.hp = 10;
+                this.state = 'patrol'; this.timer = 0; this.vx = 2; this.vy = 1;
+            }
+            update() {
+                if (this.state === 'patrol') {
+                    this.x += this.vx; this.y = Math.min(this.y + 0.5, 100);
+                    if (this.x > canvas.width - 50 || this.x < 50) this.vx *= -1;
+                    this.timer++;
+                    if (this.timer > 180) { this.state = 'charge'; this.timer = 0; }
+                } else {
+                    // THE DASH (Distance logic)
+                    this.y += 10;
+                    if (this.y > canvas.height) { this.y = -100; this.state = 'patrol'; }
+                }
+            }
+            draw() {
+                ctx.fillStyle = this.state === 'charge' ? '#ff3300' : '#777';
+                ctx.beginPath(); ctx.ellipse(this.x, this.y, 60, 30, 0, 0, Math.PI*2); ctx.fill();
+                ctx.beginPath(); ctx.moveTo(this.x, this.y-30); ctx.lineTo(this.x-20, this.y-60); ctx.lineTo(this.x+20, this.y-30); ctx.fill();
+            }
+        }
+
+        function switchWeapon() {
+            weaponIndex = (weaponIndex + 1) % 3;
+            updateUI();
+        }
+
+        function buyItem(type) {
+            if (type === 'hp' && scraps >= 50) { scraps -= 50; hp = Math.min(hp+1, maxHp); }
+            if (type === 'shield' && scraps >= 100) { scraps -= 100; hasShield = true; }
+            if (type === 'ammo' && scraps >= 30) { scraps -= 30; reserve += 100; }
+            if (type === 'melee' && scraps >= 75) { scraps -= 75; player.meleeSize += 20; }
+            updateUI();
+        }
+
+        function closeShop() { inShop = false; shopUI.style.display = 'none'; animate(); }
+
+        function updateUI() {
+            document.getElementById('hpVal').innerText = hp;
+            document.getElementById('scrapVal').innerText = scraps;
+            document.getElementById('scoreVal').innerText = score;
+            document.getElementById('hiScoreVal').innerText = hiScore;
+            const names = ["PISTOL", "RIFLE", "MELEE"];
+            document.getElementById('weapName').innerText = names[weaponIndex];
+            document.getElementById('ammoVal').innerText = weaponIndex === 0 ? "∞" : (weaponIndex === 1 ? reserve : "N/A");
+        }
+
+        function startGame() {
+            score = 0; scraps = 0; hp = 3; reserve = 50; weaponIndex = 0;
+            enemies = []; projectiles = []; boss = null;
+            gameActive = true; document.getElementById('menu').style.display = 'none';
+            player = new Player();
+            updateUI(); animate();
+        }
+
+        window.addEventListener('touchstart', (e) => {
+            if (!gameActive || inShop) return;
+            if (weaponIndex === 0) projectiles.push({x: player.x, y: player.y, v: -10});
+            if (weaponIndex === 1 && reserve > 0) {
+                projectiles.push({x: player.x, y: player.y, v: -15});
+                reserve--; updateUI();
+            }
+        });
+
+        window.addEventListener('touchmove', (e) => {
+            player.x = e.touches[0].clientX;
+            player.y = e.touches[0].clientY - 50;
+        });
+
+        function animate() {
+            if (!gameActive || inShop) return;
+            requestAnimationFrame(animate);
+            ctx.fillStyle = 'rgba(0, 20, 50, 0.3)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            player.draw();
+
+            // Spawn Logic
+            if (Math.random() > 0.98) enemies.push(new Jellyfish());
+            if (score > 0 && score % 500 === 0 && !boss) boss = new Shark();
+
+            if (boss) {
+                boss.update(); boss.draw();
+                // Collision Shark vs Player
+                let d = Math.hypot(player.x - boss.x, player.y - boss.y);
+                if (d < 60) {
+                    if (hasShield) { hasShield = false; boss.y = -100; }
+                    else { hp--; boss.y = -100; if (hp <= 0) gameActive = false; }
+                    updateUI();
+                }
+            }
+
+            enemies.forEach((e, ei) => {
+                e.update(); e.draw();
+                // Collision
+                let d = Math.hypot(player.x - e.x, player.y - e.y);
+                if (d < 30 || (weaponIndex === 2 && d < player.meleeSize)) {
+                    enemies.splice(ei, 1);
+                    if (weaponIndex === 2 && d < player.meleeSize) { score += 10; scraps += 5; }
+                    else if (hasShield) { hasShield = false; }
+                    else { hp--; if (hp <= 0) gameActive = false; }
+                    updateUI();
+                }
+            });
+
+            projectiles.forEach((p, pi) => {
+                p.y += p.v;
+                ctx.fillStyle = 'yellow'; ctx.fillRect(p.x, p.y, 4, 10);
+                if (boss && Math.hypot(p.x - boss.x, p.y - boss.y) < 50) {
+                    boss.hp--; projectiles.splice(pi, 1);
+                    if (boss.hp <= 0) { 
+                        boss = null; score += 500; scraps += 100; 
+                        inShop = true; shopUI.style.display = 'block'; 
+                    }
+                }
+            });
+
+            if (!gameActive) {
+                document.getElementById('menu').style.display = 'block';
+                document.getElementById('menu').innerHTML = `<h1>GAME OVER</h1><button onclick="startGame()">TRY AGAIN</button>`;
+            }
+        }
+    </script>
+</body>
+</html>
